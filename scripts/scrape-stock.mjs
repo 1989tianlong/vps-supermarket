@@ -12,6 +12,11 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { YINNET_PROVIDER_NAME } from "../lib/yinnet-normalize.mjs";
+import {
+  applyYinnetPostprocess,
+  fetchYinnetOfficial,
+} from "./yinnet-official.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OUT = path.join(__dirname, "..", "data", "stock-data.json");
@@ -137,9 +142,7 @@ const EXTRACT_LIST = () =>
         !/^(全部|有货|缺货)$/.test(v.name),
     );
 
-async function main() {
-  fs.mkdirSync(path.dirname(OUT), { recursive: true });
-
+async function scrapeAll() {
   const browser = await chromium.launch({ headless: true });
   const ctx = await browser.newContext({
     locale: "zh-CN",
@@ -385,7 +388,7 @@ async function main() {
     console.log("黑名单标记失败（不影响数据落盘）:", String(e).slice(0, 80));
   }
 
-  const payload = {
+  return {
     fetchedAt: new Date().toISOString(),
     source: BASE + "/stock",
     ticker,
@@ -393,12 +396,139 @@ async function main() {
     blacklist,
     stock,
   };
-  fs.writeFileSync(OUT, JSON.stringify(payload));
-  const totalProducts = Object.values(stock).reduce((n, s) => n + s.products.length, 0);
-  console.log(
-    `\n完成：${providers.length} 家厂商（含 ${providers.filter((p) => p.blacklisted).length} 家黑名单命中）+ ${blacklist.length} 条黑名单记录，共 ${totalProducts} 个产品 → ${OUT}`,
+}
+
+function parseArgs(argv) {
+  const opts = { dryRun: false, out: null, fromFile: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--dry-run") opts.dryRun = true;
+    else if (a === "--out" || a === "--output") {
+      const v = argv[++i];
+      if (!v) throw new Error(`${a} 需要文件路径`);
+      opts.out = v;
+    } else if (a.startsWith("--out=")) opts.out = a.slice(6);
+    else if (a === "--from-file" || a === "--correct-existing") {
+      const v = argv[i + 1];
+      if (v && !v.startsWith("--")) {
+        opts.fromFile = v;
+        i++;
+      } else {
+        opts.fromFile = OUT;
+      }
+    } else if (a.startsWith("--from-file=")) opts.fromFile = a.slice(12);
+    else if (a === "--help" || a === "-h") {
+      console.log(
+        "用法: node scripts/scrape-stock.mjs [--dry-run] [--out <path>] [--from-file [path]]",
+      );
+      process.exit(0);
+    } else {
+      throw new Error(`未知参数: ${a}`);
+    }
+  }
+  return opts;
+}
+
+function readJsonIfExists(file) {
+  try {
+    if (!fs.existsSync(file)) return null;
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    console.warn(`读取上一版数据失败（忽略）: ${file}: ${String(e).slice(0, 100)}`);
+    return null;
+  }
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const defaultDryRunOut = path.join(
+    __dirname,
+    "..",
+    "data",
+    "stock-data.dry-run.json",
   );
-  if (providers.length === 0) process.exit(2);
+  const outPath = opts.out
+    ? path.resolve(process.cwd(), opts.out)
+    : opts.dryRun
+      ? defaultDryRunOut
+      : OUT;
+  if (opts.dryRun && outPath === OUT) {
+    throw new Error("--dry-run 不能覆盖 data/stock-data.json，请用 --out 指定临时文件");
+  }
+
+  const previousData = readJsonIfExists(OUT);
+  let payload;
+  if (opts.fromFile) {
+    const fromPath = path.resolve(process.cwd(), opts.fromFile);
+    payload = JSON.parse(fs.readFileSync(fromPath, "utf8"));
+    console.log(`→ 基于已有 JSON 校正: ${fromPath}`);
+  } else {
+    payload = await scrapeAll();
+  }
+
+  let official = null;
+  try {
+    console.log("→ 读取 YINNET 官网公开分类页");
+    official = await fetchYinnetOfficial();
+    for (const w of official.warnings ?? []) console.warn(`  [官网警告] ${w}`);
+    if (official.ok) {
+      console.log(`  ✓ 官网分类页 ${official.categories.length} 个，共 ${official.products.length} 个套餐`);
+    } else {
+      console.warn(`  ✗ 官网读取失败: ${official.errors.join("；")}`);
+    }
+  } catch (e) {
+    official = {
+      ok: false,
+      errors: [`官网读取异常: ${e instanceof Error ? e.message : String(e)}`],
+      products: [],
+      warnings: [],
+    };
+    console.warn(`  ✗ ${official.errors[0]}`);
+  }
+
+  const { payload: processed, report } = applyYinnetPostprocess({
+    payload,
+    previousData,
+    officialData: official,
+    providerName: YINNET_PROVIDER_NAME,
+  });
+
+  if (report.officialApplied) {
+    console.log(
+      `✓ YINNET 官网校正完成：${official?.products?.length ?? 0} 个官网套餐匹配站内 ${processed.stock?.[YINNET_PROVIDER_NAME]?.products?.length ?? 0} 个产品`,
+    );
+  } else {
+    console.warn(`⚠ 跳过 YINNET 官网校正: ${report.reason}`);
+    if (report.preservedFromPrevious > 0) {
+      console.warn(
+        `  已保留上一版 YINNET ${report.preservedFromPrevious} 条库存/价格记录`,
+      );
+    }
+    if (report.newProductsKept > 0) {
+      console.warn(
+        `  本次新出现 ${report.newProductsKept} 条 YINNET 产品，保留聚合源状态且未编造价格`,
+      );
+    }
+  }
+  for (const w of report.warnings ?? []) console.warn(`  [YINNET] ${w}`);
+
+  const providers = Array.isArray(processed.providers) ? processed.providers : [];
+  if (providers.length === 0) {
+    console.error("厂商数为 0，未写入数据文件");
+    process.exit(2);
+  }
+
+  const totalProducts = Object.values(processed.stock ?? {}).reduce(
+    (n, s) => n + (Array.isArray(s?.products) ? s.products.length : 0),
+    0,
+  );
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const tmpPath = `${outPath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(processed));
+  fs.renameSync(tmpPath, outPath);
+  console.log(
+    `\n完成：${providers.length} 家厂商（含 ${providers.filter((p) => p.blacklisted).length} 家黑名单命中）+ ${processed.blacklist?.length ?? 0} 条黑名单记录，共 ${totalProducts} 个产品 → ${outPath}`,
+  );
 }
 
 main().catch((e) => {

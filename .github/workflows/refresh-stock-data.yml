@@ -1,0 +1,86 @@
+name: refresh-stock-data
+
+# 每 6 小时自动同步一次 VPS 库存数据（真实数据管道）
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只干跑并上传结果，不提交 data/stock-data.json"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-stock-data
+  cancel-in-progress: false
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npx playwright install --with-deps chromium
+
+      - name: Scrape stock data
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            node scripts/scrape-stock.mjs --dry-run --out data/stock-data.dry-run.json
+          else
+            node scripts/scrape-stock.mjs
+          fi
+
+      - name: Upload dry-run data
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: stock-data-dry-run
+          path: data/stock-data.dry-run.json
+
+      - name: Upload synced data
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: stock-data
+          path: data/stock-data.json
+
+  commit:
+    needs: scrape
+    if: ${{ github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: stock-data
+          path: data
+
+      - name: Commit data if changed
+        run: |
+          git config user.name "stock-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add data/stock-data.json
+          if git diff --cached --quiet; then
+            echo "数据无变化"
+            exit 0
+          fi
+          git commit -m "chore: sync stock data $(date -u +%FT%TZ)"
+          git pull --rebase origin main
+          git push origin HEAD:main
