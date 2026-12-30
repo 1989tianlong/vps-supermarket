@@ -45,5 +45,6 @@ export function monthlyEquivalent(label: string | undefined): string {
   const symbol = label.match(/[¥$€£]/)?.[0] ?? "$";
   if (!months || !isFinite(amount) || amount <= 0) return "";
   const perMonth = amount / months;
-  return `≈ ${symbol}${perMonth.toFixed(2)}/月`;
+  const from = /起/.test(label) ? "起 " : "";
+  return `${from}≈ ${symbol}${perMonth.toFixed(2)}/月`;
 }

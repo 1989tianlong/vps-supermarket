@@ -27,6 +27,7 @@ import { site } from "@/config/site";
 import type { StockData, StockProduct, StockProvider } from "@/lib/stock";
 import { vendorLink } from "@/lib/vendor-links";
 import { monthlyEquivalent } from "@/lib/format";
+import { YINNET_PROVIDER_NAME } from "@/lib/yinnet-normalize.mjs";
 import { AdSlot } from "./AdSlot";
 import { SettingsModal } from "./SettingsModal";
 import { toast } from "./Toast";
@@ -35,6 +36,10 @@ type Entry = StockData["stock"][string];
 
 const num = (s: string | undefined) => {
   const m = (s ?? "").match(/[\d.]+/);
+  return m ? parseFloat(m[0]) : NaN;
+};
+const numYinnet = (s: string | undefined) => {
+  const m = (s ?? "").replace(/,/g, "").match(/[\d.]+/);
   return m ? parseFloat(m[0]) : NaN;
 };
 const fmtClicks = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(2)}K` : String(n));
@@ -276,6 +281,7 @@ export function MarketBoard({ data }: { data: StockData | null }) {
 
   const entry: Entry | undefined = data?.stock?.[providerName];
   const products = entry?.products ?? [];
+  const isYinnet = providerName === YINNET_PROVIDER_NAME;
 
   const totalProducts = products.length;
   const filtered = useMemo(() => {
@@ -295,12 +301,22 @@ export function MarketBoard({ data }: { data: StockData | null }) {
     if (stockFilter !== "all") list = list.filter((p) => (stockFilter === "in") === p.inStock);
     if (sortDir)
       list = [...list].sort((a, b) => {
+        if (isYinnet) {
+          const pa = numYinnet(a.cycles[0]?.label);
+          const pb = numYinnet(b.cycles[0]?.label);
+          const aMissing = !Number.isFinite(pa);
+          const bMissing = !Number.isFinite(pb);
+          if (aMissing && bMissing) return 0;
+          if (aMissing) return 1;
+          if (bMissing) return -1;
+          return sortDir === "asc" ? pa - pb : pb - pa;
+        }
         const pa = num(a.cycles[0]?.label);
         const pb = num(b.cycles[0]?.label);
         return sortDir === "asc" ? pa - pb : pb - pa;
       });
     return list;
-  }, [products, productQuery, tagFilter, stockFilter, sortDir]);
+  }, [products, productQuery, tagFilter, stockFilter, sortDir, isYinnet]);
 
   const toggleFav = (key: string) => {
     setFavs((f) => {

@@ -53,6 +53,12 @@ export default async function VendorPage({ params }: { params: Promise<Params> }
   const entry = data.stock[provider.name];
   const products = entry?.products ?? [];
   const inStock = products.filter((p) => p.inStock).length;
+  const fetchedAtText = data.fetchedAt
+    ? new Date(data.fetchedAt).toLocaleString("zh-CN", {
+        hour12: false,
+        timeZone: "Asia/Shanghai",
+      })
+    : "—";
   const groups = [...new Set(products.map((p) => p.group))].filter(Boolean).slice(0, 6);
   const locations = [...new Set(products.flatMap((p) => p.locations))].filter(Boolean).slice(0, 8);
 
@@ -89,6 +95,7 @@ export default async function VendorPage({ params }: { params: Promise<Params> }
           实时筛选与到货提醒请使用
           <Link href="/" className="text-primary hover:underline">在线库存监控看板</Link>。
         </p>
+        <p className="mt-1 text-[12px] text-muted">数据同步时间：{fetchedAtText}</p>
 
         <div className="mt-6 overflow-x-auto rounded-xl border border-line bg-card">
           <table className="w-full min-w-[860px] text-left text-[13px]">

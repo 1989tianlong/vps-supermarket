@@ -46,6 +46,10 @@ export type StockData = {
 
 import localData from "@/data/stock-data.json";
 import { site } from "@/config/site";
+import {
+  cleanYinnetSpecSummary,
+  YINNET_PROVIDER_NAME,
+} from "@/lib/yinnet-normalize.mjs";
 
 const REMOTE_URL = `${site.repoRawUrl}/main/data/stock-data.json`;
 
@@ -63,6 +67,30 @@ function cleanTicker(t: string): string {
     .join(" ⏎ ");
 }
 
+/** 读取兜底：仅清理 YINNET specSummary 前缀，不改库存或价格。 */
+function sanitizeStockData(data: StockData): StockData {
+  const entry = data.stock?.[YINNET_PROVIDER_NAME];
+  if (!entry || !Array.isArray(entry.products)) return data;
+  return {
+    ...data,
+    stock: {
+      ...data.stock,
+      [YINNET_PROVIDER_NAME]: {
+        ...entry,
+        products: entry.products.map((product) => {
+          const cleaned = cleanYinnetSpecSummary(
+            product.specSummary,
+            YINNET_PROVIDER_NAME,
+          );
+          return cleaned === product.specSummary
+            ? product
+            : { ...product, specSummary: cleaned };
+        }),
+      },
+    },
+  };
+}
+
 /**
  * 服务端获取采集数据：优先取 GitHub 上的最新版（实例内缓存 30 分钟），
  * 失败时回退到构建时打包的本地副本。
@@ -73,7 +101,7 @@ export async function getStockData(): Promise<StockData | null> {
   try {
     const r = await fetch(REMOTE_URL, { cache: "no-store" });
     if (r.ok) {
-      const j = (await r.json()) as StockData;
+      const j = sanitizeStockData((await r.json()) as StockData);
       if (j?.providers?.length) {
         j.ticker = cleanTicker(j.ticker);
         g.__vpsmStock = { t: Date.now(), data: j };
@@ -83,7 +111,7 @@ export async function getStockData(): Promise<StockData | null> {
   } catch {
     /* 回退到本地 */
   }
-  const local = localData as StockData;
+  const local = sanitizeStockData(localData as StockData);
   local.ticker = cleanTicker(local.ticker);
   return local;
 }

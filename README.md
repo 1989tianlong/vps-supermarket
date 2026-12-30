@@ -26,9 +26,8 @@ panel.yins.win/stock（公开数据源）
    │  scripts/scrape-stock.mjs（Playwright 渲染采集，像用户一样点击读取）
    ▼
 data/stock-data.json（提交进仓库）
-   │  自动同步（二选一）：
-   │  ① 本机定时任务每 6 小时运行采集并推送（当前已启用）
-   │  ② GitHub Action：把 docs/refresh-stock-data.yml 复制到 .github/workflows/ 即可
+   │  自动同步：GitHub Actions（.github/workflows/refresh-stock-data.yml）
+   │  每 6 小时定时运行 + 手动 workflow_dispatch（默认干跑，不提交）
    ▼
 站点读取：优先 raw.githubusercontent.com 最新版（30 分钟再验证），失败回退构建内副本
 ```
@@ -37,6 +36,8 @@ data/stock-data.json（提交进仓库）
 
 ```bash
 node scripts/scrape-stock.mjs
+node scripts/scrape-stock.mjs --dry-run --out data/stock-data.dry-run.json
+node scripts/scrape-stock.mjs --from-file data/stock-data.json   # 只基于已有 JSON 清理并做官网校正
 ```
 
 ## 技术栈
@@ -85,7 +86,7 @@ adsense: {
 vercel --prod
 ```
 
-GitHub Actions 会在每 6 小时自动提交最新库存数据；站点通过 raw.githubusercontent.com 拉取（30 分钟缓存），无需重新部署即可保持数据新鲜。
+GitHub Actions（`.github/workflows/refresh-stock-data.yml`）每 6 小时自动同步并只提交 `data/stock-data.json`；手动触发默认干跑不提交，正式提交只在默认分支 `main` 执行。站点通过 raw.githubusercontent.com 拉取（30 分钟缓存），无需重新部署即可保持数据新鲜。
 
 ## 说明
 
